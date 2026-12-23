@@ -1,4 +1,5 @@
-﻿#include <windows.h>
+#include <windows.h>
+#include <psapi.h>
 #include <GL/gl.h>
 #include <mmsystem.h>
 #include <MinHook.h>
@@ -76,6 +77,23 @@ static int __cdecl LuaNative_GetFrameMs(void* L) {
     return 1;
 }
 
+static std::atomic<uint64_t> g_stutterSpikes{0};
+static std::atomic<uint32_t> g_curRamMb{0};
+static std::atomic<uint32_t> g_peakRamMb{0};
+static char g_gpuRenderer[128] = "Unknown OpenGL";
+static std::atomic<bool> g_gpuQueried{false};
+
+static void RefreshProcessRamStats() {
+    PROCESS_MEMORY_COUNTERS pmc{};
+    pmc.cb = sizeof(pmc);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        uint32_t curMb = static_cast<uint32_t>(pmc.WorkingSetSize / (1024ULL * 1024ULL));
+        uint32_t pkMb  = static_cast<uint32_t>(pmc.PeakWorkingSetSize / (1024ULL * 1024ULL));
+        g_curRamMb.store(curMb, std::memory_order_relaxed);
+        g_peakRamMb.store(pkMb, std::memory_order_relaxed);
+    }
+}
+
 static int __cdecl LuaNative_GetLuaStats(void* L) {
     if (g_luaPushNumber) {
         g_luaPushNumber(L, static_cast<double>(g_luaPcalls.load(std::memory_order_relaxed)));
@@ -83,6 +101,21 @@ static int __cdecl LuaNative_GetLuaStats(void* L) {
         return 2;
     }
     return 0;
+}
+
+static int __cdecl LuaNative_GetEngineStats(void* L) {
+    if (!g_luaCreateTable || !g_luaPushNumber || !g_luaPushString || !g_luaSetField) return 0;
+    RefreshProcessRamStats();
+    g_luaCreateTable(L, 0, 8);
+    g_luaPushNumber(L, g_lastFps.load(std::memory_order_relaxed)); g_luaSetField(L, -2, "fps");
+    g_luaPushNumber(L, g_lastFrameMs.load(std::memory_order_relaxed)); g_luaSetField(L, -2, "frameMs");
+    g_luaPushNumber(L, static_cast<double>(g_curRamMb.load(std::memory_order_relaxed))); g_luaSetField(L, -2, "ramMb");
+    g_luaPushNumber(L, static_cast<double>(g_peakRamMb.load(std::memory_order_relaxed))); g_luaSetField(L, -2, "peakRamMb");
+    g_luaPushNumber(L, static_cast<double>(g_stutterSpikes.load(std::memory_order_relaxed))); g_luaSetField(L, -2, "stutterSpikes");
+    g_luaPushString(L, g_gpuRenderer); g_luaSetField(L, -2, "gpuRenderer");
+    g_luaPushNumber(L, static_cast<double>(g_luaPcalls.load(std::memory_order_relaxed))); g_luaSetField(L, -2, "luaPcalls");
+    g_luaPushNumber(L, static_cast<double>(g_stateCount.load(std::memory_order_relaxed))); g_luaSetField(L, -2, "luaStates");
+    return 1;
 }
 
 static int __cdecl LuaNative_Ping(void* L) {
@@ -234,6 +267,7 @@ static void InjectLuaVmFunctions(void* L) {
     g_luaPushCClosure(L, &LuaNative_GetFps, 0);      g_luaSetField(L, LUA_GLOBALSINDEX, "_OpenMWNative_GetFps");
     g_luaPushCClosure(L, &LuaNative_GetFrameMs, 0);  g_luaSetField(L, LUA_GLOBALSINDEX, "_OpenMWNative_GetFrameMs");
     g_luaPushCClosure(L, &LuaNative_GetLuaStats, 0); g_luaSetField(L, LUA_GLOBALSINDEX, "_OpenMWNative_GetLuaStats");
+    g_luaPushCClosure(L, &LuaNative_GetEngineStats, 0); g_luaSetField(L, LUA_GLOBALSINDEX, "_OpenMWNative_GetEngineStats");
     g_luaPushCClosure(L, &LuaNative_Ping, 0);        g_luaSetField(L, LUA_GLOBALSINDEX, "_OpenMWNative_Ping");
     g_luaPushCClosure(L, &LuaNative_GetVersion, 0);  g_luaSetField(L, LUA_GLOBALSINDEX, "_OpenMWNative_GetVersion");
     g_luaPushCClosure(L, &LuaNative_Call, 0);        g_luaSetField(L, LUA_GLOBALSINDEX, "_OpenMWNative_Call");
@@ -255,6 +289,7 @@ static void InjectLuaVmFunctions(void* L) {
         g_luaPushCClosure(L, &LuaNative_GetFps, 0);      g_luaSetField(L, -2, "getFps");
         g_luaPushCClosure(L, &LuaNative_GetFrameMs, 0);  g_luaSetField(L, -2, "getFrameMs");
         g_luaPushCClosure(L, &LuaNative_GetLuaStats, 0); g_luaSetField(L, -2, "getLuaStats");
+        g_luaPushCClosure(L, &LuaNative_GetEngineStats, 0); g_luaSetField(L, -2, "getEngineStats");
         g_luaPushCClosure(L, &LuaNative_Ping, 0);        g_luaSetField(L, -2, "ping");
         g_luaPushCClosure(L, &LuaNative_ExecConsole, 0); g_luaSetField(L, -2, "execConsole");
         g_luaSetField(L, LUA_GLOBALSINDEX, "csse");
@@ -304,24 +339,42 @@ static void OnFramePreSwap() {
     double dtMs = g_lastFrameMs.load(std::memory_order_relaxed);
     if (g_lastTick.QuadPart > 0 && g_freq.QuadPart > 0) {
         dtMs = (double)(now.QuadPart - g_lastTick.QuadPart) * 1000.0 / (double)g_freq.QuadPart;
+        if (!g_gpuQueried.exchange(true, std::memory_order_relaxed)) {
+            const GLubyte* rend = glGetString(GL_RENDERER);
+            if (rend && rend[0]) {
+                snprintf(g_gpuRenderer, sizeof(g_gpuRenderer), "%s", reinterpret_cast<const char*>(rend));
+            }
+        }
         if (dtMs > 0.01) {
             fps = 1000.0 / dtMs;
             g_lastFps.store(fps, std::memory_order_relaxed);
             g_lastFrameMs.store(dtMs, std::memory_order_relaxed);
+            if (f > 120 && dtMs > 33.3 && dtMs < 1500.0) {
+                g_stutterSpikes.fetch_add(1, std::memory_order_relaxed);
+            }
         }
+        if (f % 32 == 1) RefreshProcessRamStats();
+        uint32_t curRam = g_curRamMb.load(std::memory_order_relaxed);
+        uint32_t peakRam = g_peakRamMb.load(std::memory_order_relaxed);
+        uint64_t spikes = g_stutterSpikes.load(std::memory_order_relaxed);
         if (g_pMap && (f % 4 == 0)) {
-            snprintf(g_pMap, 512, "frames=%llu\nframeMs=%.2f\nrealFps=%.1f\ntargetFps=%d\n", (unsigned long long)f, dtMs, fps, cap);
+            snprintf(g_pMap, 512, "frames=%llu\nframeMs=%.2f\nrealFps=%.1f\ntargetFps=%d\nramMb=%u\npeakRamMb=%u\nspikes=%llu\n",
+                (unsigned long long)f, dtMs, fps, cap, curRam, peakRam, (unsigned long long)spikes);
         }
         if (g_api && g_api->SetSharedState && (f % 16 == 0)) {
-            char bFps[32], bMs[32], bCalls[32], bStates[16];
+            char bFps[32], bMs[32], bCalls[32], bStates[16], bRam[32], bSpk[32];
             snprintf(bFps, sizeof(bFps), "%.1f", fps);
             snprintf(bMs, sizeof(bMs), "%.2f", dtMs);
             snprintf(bCalls, sizeof(bCalls), "%llu", (unsigned long long)g_luaPcalls.load(std::memory_order_relaxed));
             snprintf(bStates, sizeof(bStates), "%u", g_stateCount.load(std::memory_order_relaxed));
+            snprintf(bRam, sizeof(bRam), "%u/%u", curRam, peakRam);
+            snprintf(bSpk, sizeof(bSpk), "%llu", (unsigned long long)spikes);
             g_api->SetSharedState("hook.fps", bFps);
             g_api->SetSharedState("hook.frametime_ms", bMs);
             g_api->SetSharedState("hook.lua_pcalls", bCalls);
             g_api->SetSharedState("hook.lua_states", bStates);
+            g_api->SetSharedState("hook.ram_mb", bRam);
+            g_api->SetSharedState("hook.stutter_spikes", bSpk);
         }
     }
     g_lastTick = now;

@@ -1,4 +1,4 @@
-﻿print("[CSSE:Live] NativeBridge player.lua executing | _G.csse=" .. tostring(type(_G.csse)) .. " | getVersion=" .. tostring(type(_G.csse) == "table" and type(_G.csse.getVersion) or "nil"))
+print("[CSSE:Live] NativeBridge player.lua executing | _G.csse=" .. tostring(type(_G.csse)) .. " | getVersion=" .. tostring(type(_G.csse) == "table" and type(_G.csse.getVersion) or "nil"))
 local vfs = require('openmw.vfs')
 local function cmd(c) print("__OMWSE__:" .. c) end
 local function st()

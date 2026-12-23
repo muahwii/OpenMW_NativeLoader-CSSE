@@ -10,6 +10,7 @@ if ($BumpVersion -match '^\d+\.\d+\.\d+$') {
     Write-Host "Bumped version to v$BumpVersion"
 }
 if ($Clean -and (Test-Path dist)) { Remove-Item dist -Recurse -Force }
+Get-ChildItem lua_mod -Recurse -Filter '*.omwscripts.esp' -ErrorAction SilentlyContinue | Remove-Item -Force
 New-Item -ItemType Directory -Path dist\examples -Force | Out-Null
 $res = @(); if (Get-Command windres -ErrorAction SilentlyContinue) { & windres src\version_info.rc -O coff -o dist\version_info.res; if ($LASTEXITCODE -eq 0) { $res = @("dist\version_info.res") } }
 $flags = @("-O2", "-shared", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Isrc", "-static-libgcc", "-static-libstdc++")

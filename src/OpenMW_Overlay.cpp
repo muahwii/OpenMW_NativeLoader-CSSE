@@ -128,8 +128,18 @@ static void RenderLayered(HWND hwnd, int x, int y, int W, int H, bool mini) {
         char mline[128]; snprintf(mline, sizeof(mline), "FPS:%4.0f | %4.0fpx/s | %dMB [F10]", fps, spd, ram);
         SetTextColor(mem, actAccent); TextOutA(mem, 8, 6, mline, (int)strlen(mline));
     } else {
-        SetTextColor(mem, actAccent); char hdr[96]{}; AppendTelemetrySample(now, fps, fms, ram, spd); snprintf(hdr, sizeof(hdr), "OpenMW_NativeLoader v2.24.1 [%s%sToast:%s]", inCombat ? "COMBAT|" : "", g_recCsv.load() ? "REC|" : "", g_showToast ? "ON" : "OFF"); TextOutA(mem, 10, 8, hdr, (int)strlen(hdr));
-        char line1[128], line2[128]; snprintf(line1, sizeof(line1), "FPS:%4.1f (%.1fms) | %dMB | Rel:%d", fps, fms, ram, rel); snprintf(line2, sizeof(line2), "Flick: %5.0f px/s (Peak %4.0f)", spd, holdSpd);
+        SetTextColor(mem, actAccent); char hdr[96]{}; AppendTelemetrySample(now, fps, fms, ram, spd); snprintf(hdr, sizeof(hdr), "OpenMW_NativeLoader v2.25.0 [%s%sToast:%s]", inCombat ? "COMBAT|" : "", g_recCsv.load() ? "REC|" : "", g_showToast ? "ON" : "OFF"); TextOutA(mem, 10, 8, hdr, (int)strlen(hdr));
+        int peakRam = ram, spikes = 0;
+        if (HANDLE he = OpenFileMappingA(FILE_MAP_READ, FALSE, "Local\\OpenMW_EngineFrame")) {
+            if (const char* ep = (const char*)MapViewOfFile(he, FILE_MAP_READ, 0, 0, 512)) {
+                if (const char* s = strstr(ep, "ramMb=")) { int r = atoi(s + 6); if (r > 0) ram = r; }
+                if (const char* s = strstr(ep, "peakRamMb=")) { int pr = atoi(s + 10); if (pr > 0) peakRam = pr; }
+                if (const char* s = strstr(ep, "spikes=")) spikes = atoi(s + 7);
+                UnmapViewOfFile(ep);
+            }
+            CloseHandle(he);
+        }
+        char line1[128], line2[128]; snprintf(line1, sizeof(line1), "FPS:%4.1f (%.1fms) | %d/%dMB | Spk:%d", fps, fms, ram, peakRam, spikes); snprintf(line2, sizeof(line2), "Flick: %5.0f px/s (Peak %4.0f)", spd, holdSpd);
         SetTextColor(mem, RGB(230, 240, 250)); TextOutA(mem, 10, 28, line1, (int)strlen(line1)); TextOutA(mem, 10, 48, line2, (int)strlen(line2));
         const int bx = 250, bw = 134; int barW = (int)((spd > 4000.0 ? 4000.0 : spd) / 4000.0 * bw); int peakX = bx + (int)((holdSpd > 4000.0 ? 4000.0 : holdSpd) / 4000.0 * (bw - 2));
         RECT barBg{ bx, 50, bx + bw, 62 }, barFg{ bx, 50, bx + barW, 62 }, peakMk{ peakX, 49, peakX + 2, 63 };
